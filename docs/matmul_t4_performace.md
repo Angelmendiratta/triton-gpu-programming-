@@ -18,6 +18,10 @@ PyTorch's `torch.matmul` calls NVIDIA's cuBLAS library, which uses Turing Tensor
   - `PTX contains matrix MMA instructions: False`
   - `PTX contains FP32 FMA instructions: True`
 
+## Benchmark Plot
+
+![Autotuned FP16 MatMul on Tesla T4](../results/matmul_autotuned_perf.png)
+
 ## How to Run
 
 ```bash
