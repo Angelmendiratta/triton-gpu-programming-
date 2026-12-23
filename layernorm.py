@@ -274,7 +274,56 @@ def test_layer_norm():
     print("\nAll LayerNorm forward + backward tests passed!")
 
 
+configs = [
+    triton.testing.Benchmark(
+        x_names=["N"],
+        x_vals=[512 * i for i in range(1, 17)],  # 512 to 8192
+        line_arg="provider",
+        line_vals=["triton", "torch"],
+        line_names=["Triton", "PyTorch"],
+        styles=[("blue", "-"), ("green", "-")],
+        ylabel="GB/s",
+        plot_name=f"layer-norm-{mode}",
+        args={"M": 4096, "dtype": torch.float16, "mode": mode},
+    )
+    for mode in ["forward", "backward"]
+]
+
+
+@triton.testing.perf_report(configs)
+def bench_layer_norm(M, N, dtype, provider, mode, eps=1e-5):
+    need_grad = mode == "backward"
+    x = torch.randn((M, N), device="cuda", dtype=dtype, requires_grad=need_grad)
+    w = torch.randn((N,), device="cuda", dtype=dtype, requires_grad=need_grad)
+    b = torch.randn((N,), device="cuda", dtype=dtype, requires_grad=need_grad)
+    dy = torch.randn_like(x)
+
+    if provider == "triton":
+        y_fwd = lambda: layer_norm(x, w, b, eps)
+    else:
+        y_fwd = lambda: F.layer_norm(x, (N,), w, b, eps)
+
+    quantiles = [0.5, 0.2, 0.8]
+
+    if mode == "forward":
+        gbps = lambda ms: 2 * x.numel() * x.element_size() * 1e-9 / (ms * 1e-3)
+        ms, min_ms, max_ms = triton.testing.do_bench(y_fwd, quantiles=quantiles, rep=200)
+    else:
+        y = y_fwd()
+        gbps = lambda ms: 3 * x.numel() * x.element_size() * 1e-9 / (ms * 1e-3)
+        ms, min_ms, max_ms = triton.testing.do_bench(
+            lambda: y.backward(dy, retain_graph=True),
+            quantiles=quantiles,
+            grad_to_none=[x, w, b],
+            rep=200,
+        )
+
+    # slower time (max_ms) = lower GB/s, faster time (min_ms) = higher GB/s
+    return gbps(ms), gbps(max_ms), gbps(min_ms)
+
+
 if __name__ == "__main__":
     if not torch.cuda.is_available():
         raise RuntimeError("This example requires a CUDA GPU")
     test_layer_norm()
+    bench_layer_norm.run(save_path=".", print_data=True)
